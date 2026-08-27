@@ -107,7 +107,7 @@ class Generator:
     def _get_one(self, xml_path: Path) -> List[etree._Element]:
         tree = etree.parse(str(xml_path))
         root = tree.getroot()
-        return root.findall(self.subunit_xpath, namespaces=self.ns)
+        return root.xpath(self.subunit_xpath, namespaces=self.ns)
 
     def _matches_filter(self, stem: str) -> bool:
         if not self.chunk_filter:
