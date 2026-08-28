@@ -13,6 +13,24 @@ class Annotation:
     annotation: Any  # List[dict] for word-level, dict for sentence-level, None on failure
 
 
+_DEBUG_INPUT = False
+_DEBUG_OUTPUT = False
+
+
+def set_debug(input: bool = False, output: bool = False) -> None:
+    """
+    Toggle console printing of model traffic in call_model_with_retry().
+
+    input prints the messages sent to the model (once per call, before the
+    retry loop — retries resend the same messages unchanged). output prints
+    each attempt's raw response content, which is useful for seeing exactly
+    what caused a retry (malformed JSON, missing keys, etc.).
+    """
+    global _DEBUG_INPUT, _DEBUG_OUTPUT
+    _DEBUG_INPUT = input
+    _DEBUG_OUTPUT = output
+
+
 def call_model(
     base_url: str,
     messages: List[Dict[str, str]],
@@ -33,9 +51,6 @@ def call_model(
         headers["Authorization"] = f"Bearer {api_key}"
     payload = {"model": model, "messages": messages, **kwargs}
     response = requests.post(url, headers=headers, data=json.dumps(payload))
-    print(messages)
-    print(response.json())
-    print("-"*20)
     return response.json()
 
 
@@ -70,10 +85,14 @@ def call_model_with_retry(
     failed.
     """
     extract = extract or validator.extract_json_from_annotation
+    if _DEBUG_INPUT:
+        print(f"[debug:input] {json.dumps(messages, ensure_ascii=False, indent=2)}")
     last_raw = None
     for attempt in range(1, max_retries + 1):
         response = call_model(base_url, messages, model=model, api_key=api_key)
         content = response.get("choices", [{}])[0].get("message", {}).get("content", "")
+        if _DEBUG_OUTPUT:
+            print(f"[debug:output attempt {attempt}/{max_retries}] {content!r}")
         raw = extract(content)
         last_raw = raw
         parsed = validator.validate_annotation(raw)

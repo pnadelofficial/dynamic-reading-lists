@@ -4,6 +4,7 @@ sanjaya CLI — generate an annotated reading environment from a TEI XML source.
 Usage:
     sanjaya --config config.yaml
     sanjaya --config config.yaml --chunk 1.1 1.2
+    sanjaya --config config.yaml --debug input output
 """
 
 import argparse
@@ -12,6 +13,7 @@ from pathlib import Path
 import yaml
 from perseus_cts.models import TEIDocument
 
+from sanjaya.llm.annotations import set_debug
 from sanjaya.site.generator import Generator
 from sanjaya.utils import load_object
 
@@ -54,7 +56,18 @@ def main():
         action="store_true",
         help="Skip HTML generation, only output JSON data.",
     )
+    parser.add_argument(
+        "--debug",
+        nargs="+",
+        choices=["input", "output"],
+        metavar="{input,output}",
+        help="Print model traffic to the console: 'input' for messages sent, "
+             "'output' for raw responses received, or both.",
+    )
     cli_args = parser.parse_args()
+
+    debug = set(cli_args.debug or [])
+    set_debug(input="input" in debug, output="output" in debug)
 
     config_path = Path(cli_args.config).resolve()
     with open(config_path) as f:
