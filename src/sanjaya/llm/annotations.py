@@ -33,6 +33,9 @@ def call_model(
         headers["Authorization"] = f"Bearer {api_key}"
     payload = {"model": model, "messages": messages, **kwargs}
     response = requests.post(url, headers=headers, data=json.dumps(payload))
+    print(messages)
+    print(response.json())
+    print("-"*20)
     return response.json()
 
 

@@ -6,8 +6,8 @@ work:
   author: "Anonymous"
 
 source:
-  file: "../data/heike_monogatari_sample.tei.xml"    # scoped sample: Book 0, first 3 lines only (see experiments/heike_sample_gen.py). Swap to heike_monogatari.tei.xml for the full text.
-  xpath: ".//tei:l"
+  file: "../data/heike-tokyo1933-jpn1.xml"  
+  xpath: ".//tei:s | .//tei:l"
 
 output:
   dir: "../output/heike_author"       # relative to this file

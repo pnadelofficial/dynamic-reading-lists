@@ -116,7 +116,10 @@ class Generator:
         return any(stem == f or stem.startswith(f + ".") for f in filters)
 
     def _get_all(self) -> Dict[Path, List[etree._Element]]:
-        xml_files = [p for p in self.chunk_dir.glob("*.xml") if self._matches_filter(p.stem)]
+        xml_files = sorted(
+            (p for p in self.chunk_dir.glob("*.xml") if self._matches_filter(p.stem)),
+            key=lambda p: _stem_sort_key(p.stem),
+        )
         return {xml_file: self._get_one(xml_file) for xml_file in xml_files}
 
     def _get_speaker(self, element: etree._Element) -> Optional[str]:
