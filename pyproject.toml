@@ -7,9 +7,7 @@ requires-python = ">=3.13"
 dependencies = [
     "perseus-cts @ git+https://github.com/PerseusDLCode/perseus-cts.git",
     "json-repair",
-    "jsonschema",
     "requests",
-    "nltk",
     "jinja2",
     "rich",
     "pyyaml",

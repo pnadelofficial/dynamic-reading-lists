@@ -62,7 +62,11 @@ class AnnotationDB:
 
     def __init__(self, db_path: Path):
         self.conn = sqlite3.connect(db_path)
-        self.conn.execute("PRAGMA journal_mode=WAL")
+        # Rollback journal, not WAL: the browser fetches only annotations.db,
+        # and in WAL mode committed chunks can sit in annotations.db-wal if
+        # the build is killed. Set explicitly (journal mode persists in the
+        # file) so databases built under the old WAL setting convert back.
+        self.conn.execute("PRAGMA journal_mode=DELETE")
         self.conn.execute("PRAGMA foreign_keys=ON")
 
     # ------------------------------------------------------------------
@@ -332,11 +336,25 @@ class AnnotationDB:
     # Queries
     # ------------------------------------------------------------------
 
-    def chunk_exists(self, chunk_id: str) -> bool:
-        """Return True if this chunk already has a row in the chunks table."""
-        return self.conn.execute(
-            "SELECT 1 FROM chunks WHERE chunk_id = ?", (chunk_id,)
-        ).fetchone() is not None
+    def delete_chunk(self, chunk_id: str) -> None:
+        """
+        Delete every row belonging to one chunk, children before parents
+        (foreign-key order), so the chunk can be rewritten from scratch.
+        Not committed: call it in the same transaction as the rewrite, so a
+        failed rewrite rolls back to the old rows instead of losing them.
+        """
+        token_ids = "SELECT token_id FROM tokens WHERE chunk_id = ?"
+        sentence_ids = "SELECT sentence_id FROM sentences WHERE chunk_id = ?"
+        for sql in (
+            f"DELETE FROM word_annotation_features WHERE token_id IN ({token_ids})",
+            f"DELETE FROM word_annotations WHERE token_id IN ({token_ids})",
+            f"DELETE FROM sentence_annotation_features WHERE sentence_id IN ({sentence_ids})",
+            f"DELETE FROM sentence_annotations WHERE sentence_id IN ({sentence_ids})",
+            "DELETE FROM tokens WHERE chunk_id = ?",
+            "DELETE FROM sentences WHERE chunk_id = ?",
+            "DELETE FROM chunks WHERE chunk_id = ?",
+        ):
+            self.conn.execute(sql, (chunk_id,))
 
     # ------------------------------------------------------------------
     # Connection management

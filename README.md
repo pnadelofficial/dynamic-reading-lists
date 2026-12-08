@@ -113,13 +113,13 @@ output/<work>/html/
 
 **Full-text search** — `search.html` queries the annotation database client-side via [sql.js](https://sql.js.org/) (WebAssembly SQLite). No server required. Results are grouped by form and annotator with links to every chunk where the match appears.
 
-**Vocabulary index** — every unique word form gets its own page listing all collected glosses and every sentence in which it appears, with links back to the source chunk. Each token has a stable ID of the form `tk-[chunk]-[sentence]-[word]`.
+**Vocabulary index** — every unique word form (case-insensitive, so "Le" and "le" share a page) gets its own page listing all collected glosses and every sentence in which it appears, with links back to the source chunk. Each token has a stable ID of the form `tk-[chunk]-[sentence]-[word]`.
 
 **Highlight on navigation** — clicking an occurrence link from a vocab page highlights all instances of that word form on the destination chunk page.
 
 ## Caching
 
-Annotation results are cached as JSON files under `output/<work>/annotations/`. Re-running the pipeline skips any chunk that has already been annotated. The SQLite DB applies the same logic: chunks already present in the `chunks` table are skipped on re-run.
+Annotation results are cached as JSON files under `output/<work>/annotations/`. Re-running the pipeline skips any chunk that has already been annotated; delete a chunk's JSON files to re-annotate it. The SQLite DB is not cached this way: every chunk in the run is rewritten, so it always matches the JSON cache.
 
 ## Extending
 

@@ -2,7 +2,6 @@ from typing import Sequence
 
 import json_repair
 import json
-import jsonschema
 
 
 def extract_json_from_annotation(annotation, regex_pattern=r"\{.*\}"):
@@ -64,25 +63,20 @@ def extract_json_from_annotation(annotation, regex_pattern=r"\{.*\}"):
     return candidates[0]
 
 
-def validate_annotation(annotation, json_schema=None):
+def validate_annotation(annotation):
     """
-    Validates the annotation by checking if it can be repaired into valid JSON and optionally against a provided JSON schema.
-    Returns True if the annotation is valid, False otherwise.
+    Parse a model's JSON string, repairing common slips (trailing commas,
+    single quotes, a missing closing brace) with json_repair.
+
+    Returns the parsed value, or False if nothing usable could be recovered
+    (None input, plain prose, or an empty object/array).
     """
     try:
-        json.loads(annotation)  # Check if it can be parsed as JSON
-        repaired_annotation = json_repair.repair_json(annotation)
-        if json_schema:
-            try:
-                jsonschema.validate(instance=json.loads(repaired_annotation), schema=json_schema)  # Validate against schema if provided
-                return repaired_annotation  # Return repaired annotation if valid against schema
-            except jsonschema.ValidationError as ve:
-                print(f"Annotation validation error: {ve}")
-                return False
-        return json.loads(repaired_annotation)  # Return repaired annotation if valid
+        parsed = json_repair.loads(annotation)
     except Exception as e:
         print(f"Annotation validation error: {e}")
         return False
+    return parsed or False
 
 
 def find_missing_keys(parsed, required_keys: Sequence[str]) -> list[str]:

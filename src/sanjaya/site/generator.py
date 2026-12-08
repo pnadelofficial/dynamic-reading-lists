@@ -260,13 +260,17 @@ class Generator:
                         continue
                     label_val = token["annotation"].get("label", "")
                     token_id = token.get("id", "")
-                    if form not in vocab:
-                        vocab[form] = {"glosses": [], "occurrences": []}
-                    if label_val and label_val not in vocab[form]["glosses"]:
-                        vocab[form]["glosses"].append(label_val)
-                    vocab[form]["occurrences"].append({
+                    # Keyed (and so file-named) by lowercase form: on
+                    # case-insensitive disks (macOS, Windows) "Le.html" and
+                    # "le.html" are the same file, so case variants must
+                    # share one page or one silently overwrites the other.
+                    entry = vocab.setdefault(form.lower(), {"glosses": [], "occurrences": []})
+                    if label_val and label_val not in entry["glosses"]:
+                        entry["glosses"].append(label_val)
+                    entry["occurrences"].append({
                         "token_id": token_id,
                         "chunk": chunk_id,
+                        # Original-case form: ?highlight= matches data-form exactly.
                         "href": f"../{chunk_id}.html?highlight={quote(form)}#{token_id}",
                         "context": context,
                     })
@@ -308,12 +312,12 @@ class Generator:
             for chunk_seq, (xml_file, chunk_sentences) in enumerate(sorted_chunks):
                 chunk_id = xml_file.stem
 
-                if db.chunk_exists(chunk_id):
-                    progress.log(f"[{chunk_id}] db: already present, skipping")
-                    progress.advance(task)
-                    continue
-
                 try:
+                    # Rewrite rather than skip an existing chunk, so a
+                    # re-annotated chunk never leaves stale rows in search.
+                    # Same transaction as the writes: a failure rolls back
+                    # to the old rows.
+                    db.delete_chunk(chunk_id)
                     db.write_chunk(chunk_id, sequence=chunk_seq, source_path=str(xml_file))
 
                     for sent_i, sentence in enumerate(chunk_sentences):

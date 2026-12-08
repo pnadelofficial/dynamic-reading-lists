@@ -39,7 +39,11 @@ sanjaya --config config.yaml --chunk 1.1
 
 `run.py` at the project root is a direct Python API example and can be used as an alternative to the CLI.
 
-There are currently no automated tests.
+Tests live in `tests/` and use stdlib `unittest` (no model server or stanza model needed — both are faked):
+
+```bash
+python -m unittest discover tests
+```
 
 ## Architecture
 
@@ -83,7 +87,7 @@ src/sanjaya/
 
 **`sanjaya/llm/annotations.py`** — Two abstract base classes and shared utilities:
 
-- `WordAnnotator` — abstract; subclasses implement `annotate(sentence) -> List[Annotation]`, returning one `Annotation` per token. The annotation dict must include `"label"`. A token that could not be annotated must still be returned with `annotation=None` — the chunk page builds the visible text from these tokens, so a dropped token is a missing word. Provides a default `tokenize()` backed by NLTK; override for language-specific tokenisation. No LLM machinery in the base. Declares `output_schema: ClassVar[dict[str, type] | None] = None` for optional per-field type validation before DB writes.
+- `WordAnnotator` — abstract; subclasses implement `annotate(sentence) -> List[Annotation]`, returning one `Annotation` per token. The annotation dict must include `"label"`. A token that could not be annotated must still be returned with `annotation=None` — the chunk page builds the visible text from these tokens, so a dropped token is a missing word. Provides a default regex `tokenize()` (words with trailing elision marks kept attached, single punctuation marks, NFC-normalised; fine for Greek/Latin/Italian, not for unspaced scripts like Japanese); override for language-specific tokenisation. No LLM machinery in the base. Declares `output_schema: ClassVar[dict[str, type] | None] = None` for optional per-field type validation before DB writes.
 - `SentenceAnnotator` — abstract; subclasses implement `annotate(sentence) -> Optional[Annotation]`. The annotation dict must include `"summary"`. No LLM machinery in the base. Same `output_schema` class variable, plus `optional: ClassVar[bool] = False`: when `False`, a `None` result is a failure and the page shows "unavailable"; when `True` (`CommentAnnotator`), `None` means "nothing to say" and nothing is shown.
 - `call_model()` — HTTP POST to any OpenAI-compatible `/v1/chat/completions` endpoint, with a `REQUEST_TIMEOUT` (300 s) and `raise_for_status()`. Available for use by LLM-backed annotator subclasses.
 - `call_model_with_retry()` — retries bad model output immediately and server trouble (connection error, timeout, 5xx, 408/429, non-JSON body) with 5/10/20/40 s backoff. If the last attempt still hits server trouble it raises `ModelUnavailableError` (the CLI exits cleanly) instead of returning `None`, so an outage is never cached as a permanent annotation failure. A request-specific 4xx returns `None` at once.
@@ -100,11 +104,11 @@ Each subclass owns all its LLM machinery (`base_url`, `model`, `api_key`) with n
 
 **`sanjaya/llm/prompts.py`** — `string.Template`-based prompt builders for gloss and translation tasks, returned as OpenAI-style `messages` lists.
 
-**`sanjaya/llm/validator.py`** — Extracts JSON from LLM responses via regex, repairs malformed JSON with `json_repair`, and optionally validates against a JSON schema. `validate_output_schema()` checks that the required primary key (`"label"` or `"summary"`) is a non-empty string, then validates any additional fields declared in `output_schema`.
+**`sanjaya/llm/validator.py`** — Extracts JSON from LLM responses (string-aware bracket matching), then parses it with `json_repair`, which fixes trailing commas, single quotes and missing closing braces. `validate_output_schema()` checks that the required primary key (`"label"` or `"summary"`) is a non-empty string, then validates any additional fields declared in `output_schema`.
 
 **`sanjaya/site/generator.py`** — `Generator` class orchestrates the full pipeline. It partitions the annotator list into `word_annotators` and `sentence_annotators` via `isinstance` checks and uses that distinction throughout: token normalisation (adding stable IDs, NFC forms; unglossed tokens are kept and rendered as plain text) runs for all word-level annotators; the template receives `word_roles` and `sentence_roles` lists rather than hardcoded role names. `write_db()` writes per-chunk SQLite transactions; `write_search()` renders the search page. `generate_site(write_db=True)` drives the full build — pass `write_db=False` to skip the DB.
 
-**`sanjaya/site/db.py`** — `AnnotationDB` class. Schema creation (`create_schema()`) and row writing (`write_chunk/sentence/token/word_annotation/word_annotation_features/sentence_annotation`). `word_annotations` stores the canonical `label` per `(token_id, annotator)`; every other field an annotator returns (lemma, part_of_speech, morphology, …) goes into the generic key/value `word_annotation_features` table `(token_id, annotator, key, value)`, indexed on `(key, value)` for lemma/field lookups — no schema migration when annotator fields change. Usable independently of `Generator`. Writes are not auto-committed; call `commit()` once per chunk. Foreign key write order: chunks → sentences → tokens → word_annotations / word_annotation_features / sentence_annotations.
+**`sanjaya/site/db.py`** — `AnnotationDB` class. Schema creation (`create_schema()`) and row writing (`write_chunk/sentence/token/word_annotation/word_annotation_features/sentence_annotation`). `word_annotations` stores the canonical `label` per `(token_id, annotator)`; every other field an annotator returns (lemma, part_of_speech, morphology, …) goes into the generic key/value `word_annotation_features` table `(token_id, annotator, key, value)`, indexed on `(key, value)` for lemma/field lookups — no schema migration when annotator fields change. Usable independently of `Generator`. Writes are not auto-committed; call `commit()` once per chunk. `Generator.write_db()` calls `delete_chunk()` before rewriting each chunk in the same transaction, so a re-annotated chunk never leaves stale rows and a failed write rolls back to the old ones. Journal mode is `DELETE`, not WAL, because the browser fetches only the main `.db` file. Foreign key write order: chunks → sentences → tokens → word_annotations / word_annotation_features / sentence_annotations.
 
 **`sanjaya/cli.py`** — Loads the YAML config, resolves paths relative to the config file, dynamically imports annotator classes via `importlib.import_module`, and drives `Generator`. `--chunk` overrides `chunk_filter` from the config; `--no-db` skips the SQLite write pass.
 

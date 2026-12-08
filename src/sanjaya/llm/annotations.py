@@ -1,6 +1,8 @@
+import re
 import requests
 import json
 import time
+import unicodedata
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, asdict
 from typing import Callable, ClassVar, List, Optional, Dict, Any, Sequence, Union
@@ -12,6 +14,12 @@ from . import validator
 class Annotation:
     text: str
     annotation: Any  # List[dict] for word-level, dict for sentence-level, None on failure
+
+
+# Default WordAnnotator.tokenize(): a run of word characters (plus combining
+# diacritics, U+0300–036F and U+1DC0–1DFF) with an optional trailing elision
+# mark (' ’ ʼ ᾽), or any single other non-space character.
+_TOKEN_RE = re.compile(r"[\w\u0300-\u036f\u1dc0-\u1dff]+['\u2019\u02bc\u1fbd]?|[^\w\s]")
 
 
 _DEBUG_INPUT = False
@@ -181,7 +189,7 @@ class WordAnnotator(ABC):
     for this annotator's data.
 
     Subclasses may override `tokenize()` for language-specific behaviour;
-    the default uses NLTK's word_tokenize.
+    the default is a regex tokenizer (see tokenize()).
 
     The annotation backend is entirely up to the subclass (LLM, spaCy, rule-based,
     morphology lookup, etc.). No LLM machinery lives in this base class.
@@ -195,8 +203,13 @@ class WordAnnotator(ABC):
         ...
 
     def tokenize(self, sentence: str) -> List[str]:
-        from nltk import word_tokenize
-        return word_tokenize(sentence)
+        """
+        Split into words and single punctuation marks. A trailing elision
+        mark stays on its word (Greek "δ’", Italian "l'"). Text is NFC-
+        normalised first, and combining accents count as word characters,
+        so decomposed Greek isn't split at every diacritic.
+        """
+        return _TOKEN_RE.findall(unicodedata.normalize("NFC", sentence))
 
     def save_as_json(self, annotations: List[Annotation], filename: str) -> None:
         with open(filename, "w", encoding="utf-8") as f:
