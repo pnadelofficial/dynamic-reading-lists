@@ -210,18 +210,24 @@ class Generator:
                 sentence_data["base_text"] = chunk_annotes[first_role][i].text
                 if i < len(chunk_speakers) and chunk_speakers[i]:
                     sentence_data["speaker"] = chunk_speakers[i]
-                for role in [a.role for a in self.annotator_list]:
+                is_blank = not sentence_data["base_text"].strip()
+                for annotator in self.annotator_list:
+                    role = annotator.role
                     if sentence_data.get(role) is None:
                         sentence_data.pop(role, None)
-                        sentence_data[f"{role}_failed"] = True
+                        # None is only a failure for a non-optional annotator
+                        # on a line that had text: CommentAnnotator returns
+                        # None for "no comment needed", and a blank line
+                        # (e.g. a lone <gap/>) has nothing to annotate.
+                        if not getattr(annotator, "optional", False) and not is_blank:
+                            sentence_data[f"{role}_failed"] = True
                 for annotator in self.word_annotators:
                     role = annotator.role
                     if role not in sentence_data:
                         continue
-                    normalized = []
+                    # Every token is kept, glossed or not (annotation None):
+                    # the page builds the visible text from this list.
                     for t_idx, token in enumerate(sentence_data[role]):
-                        if not token.get("annotation"):
-                            continue
                         # Role is part of the id: two word annotators may tokenize
                         # the same sentence differently, so a role-free id would
                         # collide in the shared tokens table (position stays last).
@@ -230,8 +236,6 @@ class Generator:
                         # ?highlight= key identical so frequency counts and
                         # highlighting all match on the same canonical string.
                         token["text"] = normalize_form(token.get("text", ""))
-                        normalized.append(token)
-                    sentence_data[role] = normalized
                 chunk_sentences.append(sentence_data)
             sentences[xml_file] = chunk_sentences
         return sentences
@@ -249,6 +253,9 @@ class Generator:
                 context = sentence.get("base_text", "")
                 for token in sentence[word_role]:
                     form = token["text"]
+                    # Unglossed tokens have nothing to show on a vocab page.
+                    if not token["annotation"]:
+                        continue
                     if not any(unicodedata.category(c).startswith("L") for c in form):
                         continue
                     label_val = token["annotation"].get("label", "")
@@ -323,6 +330,9 @@ class Generator:
                             if role not in sentence:
                                 continue
                             for token in sentence[role]:
+                                # Unglossed tokens have nothing to search for.
+                                if not token["annotation"]:
+                                    continue
                                 token_id = token["id"]
                                 position = int(token_id.rsplit("-", 1)[-1])
                                 label = token["annotation"].get("label")

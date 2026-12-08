@@ -83,9 +83,10 @@ src/sanjaya/
 
 **`sanjaya/llm/annotations.py`** — Two abstract base classes and shared utilities:
 
-- `WordAnnotator` — abstract; subclasses implement `annotate(sentence) -> List[Annotation]`, returning one `Annotation` per token. The annotation dict must include `"label"`. Provides a default `tokenize()` backed by NLTK; override for language-specific tokenisation. No LLM machinery in the base. Declares `output_schema: ClassVar[dict[str, type] | None] = None` for optional per-field type validation before DB writes.
-- `SentenceAnnotator` — abstract; subclasses implement `annotate(sentence) -> Optional[Annotation]`. The annotation dict must include `"summary"`. No LLM machinery in the base. Same `output_schema` class variable.
-- `call_model()` — HTTP POST to any OpenAI-compatible `/v1/chat/completions` endpoint. Available for use by LLM-backed annotator subclasses.
+- `WordAnnotator` — abstract; subclasses implement `annotate(sentence) -> List[Annotation]`, returning one `Annotation` per token. The annotation dict must include `"label"`. A token that could not be annotated must still be returned with `annotation=None` — the chunk page builds the visible text from these tokens, so a dropped token is a missing word. Provides a default `tokenize()` backed by NLTK; override for language-specific tokenisation. No LLM machinery in the base. Declares `output_schema: ClassVar[dict[str, type] | None] = None` for optional per-field type validation before DB writes.
+- `SentenceAnnotator` — abstract; subclasses implement `annotate(sentence) -> Optional[Annotation]`. The annotation dict must include `"summary"`. No LLM machinery in the base. Same `output_schema` class variable, plus `optional: ClassVar[bool] = False`: when `False`, a `None` result is a failure and the page shows "unavailable"; when `True` (`CommentAnnotator`), `None` means "nothing to say" and nothing is shown.
+- `call_model()` — HTTP POST to any OpenAI-compatible `/v1/chat/completions` endpoint, with a `REQUEST_TIMEOUT` (300 s) and `raise_for_status()`. Available for use by LLM-backed annotator subclasses.
+- `call_model_with_retry()` — retries bad model output immediately and server trouble (connection error, timeout, 5xx, 408/429, non-JSON body) with 5/10/20/40 s backoff. If the last attempt still hits server trouble it raises `ModelUnavailableError` (the CLI exits cleanly) instead of returning `None`, so an outage is never cached as a permanent annotation failure. A request-specific 4xx returns `None` at once.
 - Both bases provide `annotate_and_save()`, `save_as_json()`, and `load_annotations_from_json()`.
 
 **`sanjaya/llm/annotators.py`** — Concrete LLM-backed implementations:
@@ -95,11 +96,13 @@ src/sanjaya/
 
 Each subclass owns all its LLM machinery (`base_url`, `model`, `api_key`) with no intermediate base class enforcing an LLM pattern.
 
+**`sanjaya/llm/nlp_pipeline_annotators.py`** — `NLPGlossAnnotator(WordAnnotator)`: tokenises and analyses with `nlp_pipeline` (stanza), then glosses each token with the LLM. It iterates surface tokens, not `token.words`, so multi-word tokens (Italian "al" = "a" + "il") display as in the source; their features are joined with `"+"` (`merge_word_features()`). Only the fields in `NLP_FIELDS` (lemma, part_of_speech, morphology) are kept — each becomes a DB row per token that the search page downloads.
+
 **`sanjaya/llm/prompts.py`** — `string.Template`-based prompt builders for gloss and translation tasks, returned as OpenAI-style `messages` lists.
 
 **`sanjaya/llm/validator.py`** — Extracts JSON from LLM responses via regex, repairs malformed JSON with `json_repair`, and optionally validates against a JSON schema. `validate_output_schema()` checks that the required primary key (`"label"` or `"summary"`) is a non-empty string, then validates any additional fields declared in `output_schema`.
 
-**`sanjaya/site/generator.py`** — `Generator` class orchestrates the full pipeline. It partitions the annotator list into `word_annotators` and `sentence_annotators` via `isinstance` checks and uses that distinction throughout: token normalisation (adding stable IDs, filtering empty annotations) runs for all word-level annotators; the template receives `word_roles` and `sentence_roles` lists rather than hardcoded role names. `write_db()` writes per-chunk SQLite transactions; `write_search()` renders the search page. `generate_site(write_db=True)` drives the full build — pass `write_db=False` to skip the DB.
+**`sanjaya/site/generator.py`** — `Generator` class orchestrates the full pipeline. It partitions the annotator list into `word_annotators` and `sentence_annotators` via `isinstance` checks and uses that distinction throughout: token normalisation (adding stable IDs, NFC forms; unglossed tokens are kept and rendered as plain text) runs for all word-level annotators; the template receives `word_roles` and `sentence_roles` lists rather than hardcoded role names. `write_db()` writes per-chunk SQLite transactions; `write_search()` renders the search page. `generate_site(write_db=True)` drives the full build — pass `write_db=False` to skip the DB.
 
 **`sanjaya/site/db.py`** — `AnnotationDB` class. Schema creation (`create_schema()`) and row writing (`write_chunk/sentence/token/word_annotation/word_annotation_features/sentence_annotation`). `word_annotations` stores the canonical `label` per `(token_id, annotator)`; every other field an annotator returns (lemma, part_of_speech, morphology, …) goes into the generic key/value `word_annotation_features` table `(token_id, annotator, key, value)`, indexed on `(key, value)` for lemma/field lookups — no schema migration when annotator fields change. Usable independently of `Generator`. Writes are not auto-committed; call `commit()` once per chunk. Foreign key write order: chunks → sentences → tokens → word_annotations / word_annotation_features / sentence_annotations.
 
@@ -114,7 +117,7 @@ Each subclass owns all its LLM machinery (`base_url`, `model`, `api_key`) with n
 
 All other keys in the annotation dict are rendered in a collapsible block beneath the primary field.
 
-`output_schema` (optional, `ClassVar[dict[str, type] | None]`) declares additional fields and their expected Python types. When set, `annotate_and_save()` drops any annotation that fails validation before it reaches the DB. Set to `None` (the default) for plain-string-only outputs like `GlossAnnotator` and `TranslationAnnotator`.
+`output_schema` (optional, `ClassVar[dict[str, type] | None]`) declares additional fields and their expected Python types. When set, `annotate_and_save()` clears any annotation that fails validation before it reaches the DB (for word annotators the token itself is kept, unglossed). Set to `None` (the default) for plain-string-only outputs like `GlossAnnotator` and `TranslationAnnotator`.
 
 ### Template rendering
 

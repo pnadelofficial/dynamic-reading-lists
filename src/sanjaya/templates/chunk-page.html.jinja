@@ -11,6 +11,7 @@
     {% if role in sentence %}
     <p class="sentence">
       {% for token in sentence[role] %}
+        {% if token.annotation %}
         <span class="glossed-token"
           id="{{ token.id }}"
           data-label="{{ token.annotation.label }}"
@@ -18,6 +19,10 @@
           data-annotation='{{ token.annotation | tojson }}'>
           {{ token.text }}
         </span>
+        {% else %}
+        {# Gloss failed: still show the word, just not clickable. #}
+        <span class="unglossed-token" id="{{ token.id }}">{{ token.text }}</span>
+        {% endif %}
       {% endfor %}
     </p>
     {% elif (role ~ '_failed') in sentence %}
@@ -29,29 +34,31 @@
   {% for role in sentence_roles %}
     {% if role in sentence %}
     <p><i>{{ role | title }}</i>: {{ sentence[role].summary }}</p>
+    {% set note_keys = sentence[role].keys() | reject('equalto', 'summary') | list %}
+    {% if note_keys %}
     <details class="note">
       <summary>See notes</summary>
-      {% for key, value in sentence[role].items() %}
-        {% if key != 'summary' %}
-          {% if value is iterable and value is not string and value is not mapping %}
-          <p>{{ key | title }}:</p>
-          <ul>
-            {% for item in value %}
-            <li>
-              {% if item is mapping %}
-                {% for item_key, item_value in item.items() %}{{ item_key | title }}: {{ item_value }}{% if not loop.last %} — {% endif %}{% endfor %}
-              {% else %}
-                {{ item }}
-              {% endif %}
-            </li>
-            {% endfor %}
-          </ul>
-          {% else %}
-          <p>{{ value }}</p>
-          {% endif %}
+      {% for key in note_keys %}
+        {% set value = sentence[role][key] %}
+        {% if value is iterable and value is not string and value is not mapping %}
+        <p>{{ key | title }}:</p>
+        <ul>
+          {% for item in value %}
+          <li>
+            {% if item is mapping %}
+              {% for item_key, item_value in item.items() %}{{ item_key | title }}: {{ item_value }}{% if not loop.last %} — {% endif %}{% endfor %}
+            {% else %}
+              {{ item }}
+            {% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p>{{ value }}</p>
         {% endif %}
       {% endfor %}
     </details>
+    {% endif %}
     {% elif (role ~ '_failed') in sentence %}
     <p class="annotation-error">{{ role | title }} unavailable for this passage.</p>
     {% endif %}

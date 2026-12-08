@@ -1,5 +1,6 @@
 import requests
 import json
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, asdict
 from typing import Callable, ClassVar, List, Optional, Dict, Any, Sequence, Union
@@ -31,11 +32,25 @@ def set_debug(input: bool = False, output: bool = False) -> None:
     _DEBUG_OUTPUT = output
 
 
+class ModelUnavailableError(RuntimeError):
+    """
+    The model server could not be reached (connection error, timeout, 5xx,
+    non-JSON body) on every retry. Raised instead of returning None so the
+    run stops: a None result would be cached as a permanent annotation
+    failure, while the input itself was fine.
+    """
+
+
+# Seconds to wait for one model response before treating the server as hung.
+REQUEST_TIMEOUT = 300
+
+
 def call_model(
     base_url: str,
     messages: List[Dict[str, str]],
     model: str = "default",
     api_key: Optional[str] = None,
+    timeout: float = REQUEST_TIMEOUT,
     **kwargs: Any,
 ) -> Dict[str, Any]:
     """
@@ -44,14 +59,29 @@ def call_model(
     For local servers (LLaMA.cpp, LM Studio, Ollama) pass the server's base URL
     and omit api_key. For hosted APIs (OpenAI, etc.) pass the provider's base URL
     and your api_key.
+
+    Raises requests.RequestException on connection errors, timeouts and HTTP
+    error statuses, and ValueError if the body is not JSON.
     """
     url = f"{base_url.rstrip('/')}/v1/chat/completions"
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     payload = {"model": model, "messages": messages, **kwargs}
-    response = requests.post(url, headers=headers, data=json.dumps(payload))
+    response = requests.post(url, headers=headers, json=payload, timeout=timeout)
+    response.raise_for_status()
     return response.json()
+
+
+def _is_client_error(error: Exception) -> bool:
+    """
+    True for an HTTP 4xx that is about this request itself (e.g. 400 prompt
+    too long): retrying cannot help, and stopping the whole run over one bad
+    input would be worse than skipping it. 408/429 are transient and excluded.
+    """
+    response = getattr(error, "response", None)
+    status = getattr(response, "status_code", None)
+    return status is not None and 400 <= status < 500 and status not in (408, 429)
 
 
 def call_model_with_retry(
@@ -81,16 +111,39 @@ def call_model_with_retry(
     extraction strategies (e.g. CommentAnnotator's array-with-bare-object
     fallback).
 
-    Returns the parsed dict/list on success, or None if every attempt
-    failed.
+    Server trouble (connection error, timeout, 5xx, 408/429, non-JSON body)
+    is retried too, with a growing pause (5s, 10s, 20s, …) so a restarting
+    server has time to come back. If the final attempt still hits server
+    trouble, ModelUnavailableError is raised rather than returning None,
+    because a None result gets cached as a permanent failure. A 4xx about
+    the request itself (e.g. 400 prompt too long) returns None at once.
+
+    Returns the parsed dict/list on success, or None if the model never
+    gave a usable answer.
     """
     extract = extract or validator.extract_json_from_annotation
     if _DEBUG_INPUT:
         print(f"[debug:input] {json.dumps(messages, ensure_ascii=False, indent=2)}")
     last_raw = None
+    server_failures = 0
     for attempt in range(1, max_retries + 1):
-        response = call_model(base_url, messages, model=model, api_key=api_key)
-        content = response.get("choices", [{}])[0].get("message", {}).get("content", "")
+        try:
+            response = call_model(base_url, messages, model=model, api_key=api_key)
+        except (requests.RequestException, ValueError) as e:
+            if _is_client_error(e):
+                print(f"[attempt {attempt}/{max_retries}] request rejected, not retrying: {e}")
+                return None
+            if attempt == max_retries:
+                raise ModelUnavailableError(
+                    f"model server at {base_url} failed on all {max_retries} attempts: {e}"
+                ) from e
+            server_failures += 1
+            wait = 5 * 2 ** (server_failures - 1)
+            print(f"[attempt {attempt}/{max_retries}] model server error: {e}; retrying in {wait}s")
+            time.sleep(wait)
+            continue
+        choices = response.get("choices") or [{}]
+        content = (choices[0].get("message") or {}).get("content") or ""
         if _DEBUG_OUTPUT:
             print(f"[debug:output attempt {attempt}/{max_retries}] {content!r}")
         raw = extract(content)
@@ -115,7 +168,9 @@ class WordAnnotator(ABC):
     Subclasses must define a non-empty `role` class attribute and implement
     `annotate()`, which processes a full sentence and returns one Annotation
     per token. Each token's annotation dict must include a "label" key — the
-    value displayed in the reading interface.
+    value displayed in the reading interface. A token that could not be
+    annotated must still be returned, with annotation=None: the displayed
+    text is built from these tokens, so a missing token is a missing word.
 
     output_schema declares the structure of the annotation dict beyond "label":
       None  → output is a plain string (the label itself, nothing else validated)
@@ -165,11 +220,16 @@ class WordAnnotator(ABC):
             # backends (e.g. NLPGlossAnnotator's stanza pipeline) error out
             # on an empty/blank string rather than returning zero tokens.
             token_annotations = self.annotate(text) if text.strip() else []
-            valid_tokens = [
-                a for a in token_annotations
-                if validator.validate_output_schema(a.annotation, self.output_schema, "label")
+            # An invalid annotation is cleared, but its token is kept (as
+            # annotation=None): the chunk page builds the visible text from
+            # these tokens, so dropping one would delete the word itself.
+            tokens = [
+                a if a.annotation is not None
+                and validator.validate_output_schema(a.annotation, self.output_schema, "label")
+                else Annotation(text=a.text, annotation=None)
+                for a in token_annotations
             ]
-            results.append(Annotation(text=text, annotation=[asdict(a) for a in valid_tokens]))
+            results.append(Annotation(text=text, annotation=[asdict(a) for a in tokens]))
             if on_sentence is not None:
                 on_sentence()
         self.save_as_json(results, filename)
@@ -199,11 +259,16 @@ class SentenceAnnotator(ABC):
     output_schema is also used at build time to derive the SQLite column schema
     for this annotator's data.
 
+    optional says what None from annotate() means:
+      False → a failure; the page shows an "unavailable" notice (e.g. translation)
+      True  → "nothing to say"; the page shows nothing (e.g. CommentAnnotator)
+
     The annotation backend is entirely up to the subclass. No LLM machinery
     lives in this base class.
     """
     role: str = ""
     output_schema: ClassVar[dict[str, type] | None] = None
+    optional: ClassVar[bool] = False
 
     @abstractmethod
     def annotate(self, sentence: str, speaker: Optional[str] = None) -> Optional[Annotation]:

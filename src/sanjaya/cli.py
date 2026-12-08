@@ -8,12 +8,13 @@ Usage:
 """
 
 import argparse
+import sys
 from pathlib import Path
 
 import yaml
 from perseus_cts.models import TEIDocument
 
-from sanjaya.llm.annotations import set_debug
+from sanjaya.llm.annotations import ModelUnavailableError, set_debug
 from sanjaya.site.generator import Generator
 from sanjaya.utils import load_object
 
@@ -104,7 +105,11 @@ def main():
         output_dir=output_dir,
         chunk_filter=chunk_filter,
     )
-    gen.generate_site(write_db=not cli_args.no_db, write_html=not cli_args.no_html)
+    try:
+        gen.generate_site(write_db=not cli_args.no_db, write_html=not cli_args.no_html)
+    except ModelUnavailableError as e:
+        # Chunks finished before the outage are cached; re-running resumes there.
+        sys.exit(f"Stopped: {e}\nRe-run once the model server is back; finished chunks are cached.")
 
 
 if __name__ == "__main__":

@@ -38,6 +38,9 @@ class CommentAnnotator(SentenceAnnotator):
     """
     role = "comment"
     output_schema = {"comments": list}
+    # None from annotate() usually means "nothing worth commenting on",
+    # not a failure, so the page shows no "unavailable" notice for it.
+    optional = True
 
     def __init__(
         self,
@@ -135,7 +138,9 @@ class GlossAnnotator(WordAnnotator):
 
     Calls the model once per token and returns an Annotation whose dict
     includes all fields returned by the LLM plus a canonical "label" key
-    (mapped from the LLM's "gloss" field) required by WordAnnotator.
+    (mapped from the LLM's "gloss" field) required by WordAnnotator. A token
+    whose gloss fails is still returned, with annotation=None, so the word
+    stays in the displayed text.
 
     output_schema = None: each token's annotation is a plain gloss string.
     No additional metadata fields are declared or validated beyond "label".
@@ -187,7 +192,10 @@ class GlossAnnotator(WordAnnotator):
                 model=self.model, api_key=self.api_key, max_retries=self.max_retries,
             )
             if not annotation:
+                # Keep the token unglossed rather than dropping it: the chunk
+                # page builds the visible text from these tokens.
                 print(f"Invalid annotation for token: {token}")
+                annotations.append(Annotation(text=token, annotation=None))
                 continue
             annotation["label"] = annotation.get("gloss", "")
             annotations.append(Annotation(text=token, annotation=annotation))
@@ -265,5 +273,5 @@ class TranslationAnnotator(SentenceAnnotator):
         if not annotation:
             print(f"Invalid annotation for text: {sentence}")
             return None
-        annotation["summary"] = annotation.get("translation", "")
+        annotation["summary"] = annotation.pop("translation", "")
         return Annotation(text=sentence, annotation=annotation)

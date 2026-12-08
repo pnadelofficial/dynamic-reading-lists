@@ -94,25 +94,30 @@ def ensure_stanza_language_support(language: str) -> None:
         TOKENIZER_LANG_CONFIGS[code] = {"processors": "tokenize"}
 
 
-NLP_CLASSES = {
-    "id",
-    "deprel",
-    "deps",
-    "feats",
-    "head",
-    "lemma",
-    "misc",
-    "text",
-    "upos",
-    "xpos"
-}
-
-# Map nlp_pipeline's raw UD attribute names to the field names the rest of
-# sanjaya documents/expects (matching GlossAnnotator's LLM-returned fields).
-NLP_FIELD_ALIASES = {
+# The nlp_pipeline word attributes kept on each token, mapped to the field
+# names the rest of sanjaya documents (matching GlossAnnotator's LLM fields).
+# Deliberately small: every field becomes one row per token in the SQLite DB
+# the search page downloads, so ids, heads, copies of the surface form, etc.
+# would bloat it and pollute search results ("10" matching every id=10).
+NLP_FIELDS = {
+    "lemma": "lemma",
     "upos": "part_of_speech",
     "feats": "morphology",
 }
+
+
+def merge_word_features(words) -> dict:
+    """
+    One feature dict per displayed token. A multi-word token (Italian "al"
+    = "a" + "il") joins each field across its words with "+", e.g. lemma
+    "a+il"; a single-word token keeps its values unchanged.
+    """
+    features = {}
+    for attr, key in NLP_FIELDS.items():
+        values = [getattr(w, attr) for w in words if getattr(w, attr)]
+        features[key] = "+".join(values) if values else None
+    return features
+
 
 class NLPGlossAnnotator(WordAnnotator):
     """
@@ -129,7 +134,9 @@ class NLPGlossAnnotator(WordAnnotator):
     itself, which can and does misfire on short/ambiguous input.
 
     The output_schema is set to include only the gloss field, with lemma, part_of_speech,
-    and morphology fields populated directly from nlp_pipeline's analysis.
+    and morphology fields populated directly from nlp_pipeline's analysis (see
+    NLP_FIELDS). One annotation is returned per surface token; a multi-word
+    token's features are joined with "+" (see merge_word_features).
 
     The gloss model call goes through call_model_with_retry(), which
     retries (blind resubmission, up to max_retries times) on malformed JSON
@@ -180,43 +187,37 @@ class NLPGlossAnnotator(WordAnnotator):
         analyzed_chunk = self.nlp_pipeline.analyze_str(sentence)
         
         annotations = []
+        # Iterate tokens, not token.words: stanza expands multi-word tokens
+        # (Italian "al" -> "a" + "il"), and the page must show the source's
+        # own surface form, not the expansion.
         for token in analyzed_chunk.tokens:
-            word_list = token.words
-            for word in word_list:
-                # Prepare the prompt with minimal information for glossing
-                messages = self.prompt.create_messages(
-                    language=self.language,
-                    author=self.author,
-                    work=self.work,
-                    sentence=sentence,
-                    language_id=word.id,
-                    language_word=word.text,
-                )
+            messages = self.prompt.create_messages(
+                language=self.language,
+                author=self.author,
+                work=self.work,
+                sentence=sentence,
+                # CoNLL-U style id: "3" for a plain token, "3-4" for a multi-word one.
+                language_id="-".join(str(i) for i in token.id),
+                language_word=token.text,
+            )
 
-                # Call the LLM with the prompt for glossing only. Retries
-                # (and the required-key check) happen against the model's
-                # own raw response here, before it's merged with
-                # nlp_pipeline's linguistic features below.
-                annotation = call_model_with_retry(
-                    self.base_url, messages, self.prompt.required_keys,
-                    model=self.model, api_key=self.api_key, max_retries=self.max_retries,
-                )
-                if not annotation:
-                    print(f"Invalid annotation for token: {word.text}")
-                    continue
+            # Call the LLM with the prompt for glossing only. Retries (and the
+            # required-key check) happen against the model's own raw response
+            # here, before it's merged with nlp_pipeline's features below.
+            annotation = call_model_with_retry(
+                self.base_url, messages, self.prompt.required_keys,
+                model=self.model, api_key=self.api_key, max_retries=self.max_retries,
+            )
+            if not annotation:
+                # Keep the token unglossed rather than dropping it: the chunk
+                # page builds the visible text from these tokens.
+                print(f"Invalid annotation for token: {token.text}")
+                annotations.append(Annotation(text=token.text, annotation=None))
+                continue
 
-                # Retrieve nlp_pipeline annotations
-                nlp_annotations = {
-                    NLP_FIELD_ALIASES.get(nlp_class, nlp_class): getattr(word, nlp_class)
-                    for nlp_class in NLP_CLASSES
-                }
-
-                # Combine nlp_pipeline's linguistic features with LLM's gloss
-                combined_annotation = nlp_annotations | annotation
-
-                # Set label as required by WordAnnotator
-                combined_annotation["label"] = combined_annotation.get("gloss", "")
-
-                annotations.append(Annotation(text=word.text, annotation=combined_annotation))
+            # nlp_pipeline's linguistic features, overridden by the LLM's fields
+            combined_annotation = merge_word_features(token.words) | annotation
+            combined_annotation["label"] = combined_annotation.get("gloss", "")
+            annotations.append(Annotation(text=token.text, annotation=combined_annotation))
 
         return annotations
