@@ -32,9 +32,6 @@ class Prompt:
             {"role": "user", "content": task_prompt},
         ]
 
-def create_annotation_prompt() -> None:
-    pass
-
 # --- Prompts ---
 # ------ Translation prompts ------
 translation_system_prompt = Template("""

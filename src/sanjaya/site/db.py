@@ -150,16 +150,15 @@ class AnnotationDB:
                 output_schema JSON
             );
 
-            -- indexes for the search page's frequency queries (form <-> value)
-            CREATE INDEX IF NOT EXISTS idx_tokens_form ON tokens(form);
-            CREATE INDEX IF NOT EXISTS idx_word_annotations_value ON word_annotations(value);
-            CREATE INDEX IF NOT EXISTS idx_word_annotations_annotator ON word_annotations(annotator);
-            -- (key, value) leads so lemma lookups (key='lemma' AND value LIKE ?) hit
-            -- the index; token_id lead so per-token feature joins stay cheap.
+            -- Only indexes the search page's queries actually use (checked with
+            -- EXPLAIN QUERY PLAN). Its LIKE '%term%' filters can't use an index
+            -- (leading wildcard), so indexes on form/value would only enlarge the
+            -- file every reader downloads. The UNIQUE constraints above already
+            -- index token_id / sentence_id joins.
+            -- key leads so lemma lookups (key='lemma' AND value LIKE ?) seek;
+            -- token_id leads so per-token feature joins stay cheap.
             CREATE INDEX IF NOT EXISTS idx_waf_key_value ON word_annotation_features(key, value);
             CREATE INDEX IF NOT EXISTS idx_waf_token ON word_annotation_features(token_id, annotator);
-            CREATE INDEX IF NOT EXISTS idx_saf_key_value ON sentence_annotation_features(key, value);
-            CREATE INDEX IF NOT EXISTS idx_saf_sentence ON sentence_annotation_features(sentence_id, annotator);
         """)
         self.conn.commit()
 

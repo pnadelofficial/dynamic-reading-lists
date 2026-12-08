@@ -4,7 +4,7 @@
 
 ## Requirements
 
-- Python 3.12
+- Python 3.13+
 - [uv](https://github.com/astral-uv/uv)
 - A TEI XML source file
 - An annotation backend (LLM endpoint, spaCy model, etc.) — see below

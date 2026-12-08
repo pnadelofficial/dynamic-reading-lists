@@ -16,6 +16,19 @@ class Annotation:
     annotation: Any  # List[dict] for word-level, dict for sentence-level, None on failure
 
 
+class _JSONCache:
+    """The per-chunk JSON cache, shared by WordAnnotator and SentenceAnnotator."""
+
+    def save_as_json(self, annotations: List[Annotation], filename: str) -> None:
+        with open(filename, "w", encoding="utf-8") as f:
+            json.dump([asdict(a) for a in annotations], f, ensure_ascii=False, indent=4)
+
+    def load_annotations_from_json(self, filename: str) -> List[Annotation]:
+        with open(filename, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return [Annotation(text=item["text"], annotation=item["annotation"]) for item in data]
+
+
 # Default WordAnnotator.tokenize(): a run of word characters (plus combining
 # diacritics, U+0300–036F and U+1DC0–1DFF) with an optional trailing elision
 # mark (' ’ ʼ ᾽), or any single other non-space character.
@@ -169,7 +182,7 @@ def call_model_with_retry(
     return None
 
 
-class WordAnnotator(ABC):
+class WordAnnotator(_JSONCache, ABC):
     """
     Abstract base for word-level annotators.
 
@@ -211,15 +224,6 @@ class WordAnnotator(ABC):
         """
         return _TOKEN_RE.findall(unicodedata.normalize("NFC", sentence))
 
-    def save_as_json(self, annotations: List[Annotation], filename: str) -> None:
-        with open(filename, "w", encoding="utf-8") as f:
-            json.dump([asdict(a) for a in annotations], f, ensure_ascii=False, indent=4)
-
-    def load_annotations_from_json(self, filename: str) -> List[Annotation]:
-        with open(filename, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return [Annotation(text=item["text"], annotation=item["annotation"]) for item in data]
-
     def annotate_and_save(
         self,
         texts: List[str],
@@ -249,7 +253,7 @@ class WordAnnotator(ABC):
         return results
 
 
-class SentenceAnnotator(ABC):
+class SentenceAnnotator(_JSONCache, ABC):
     """
     Abstract base for sentence-level annotators.
 
@@ -287,15 +291,6 @@ class SentenceAnnotator(ABC):
     def annotate(self, sentence: str, speaker: Optional[str] = None) -> Optional[Annotation]:
         """Return a single Annotation for the sentence, or None on failure. Must include 'summary'."""
         ...
-
-    def save_as_json(self, annotations: List[Annotation], filename: str) -> None:
-        with open(filename, "w", encoding="utf-8") as f:
-            json.dump([asdict(a) for a in annotations], f, ensure_ascii=False, indent=4)
-
-    def load_annotations_from_json(self, filename: str) -> List[Annotation]:
-        with open(filename, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return [Annotation(text=item["text"], annotation=item["annotation"]) for item in data]
 
     def annotate_and_save(
         self,

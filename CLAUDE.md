@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Environment setup
 
-Managed with [uv](https://github.com/astral-uv/uv). Python 3.12 required.
+Managed with [uv](https://github.com/astral-uv/uv). Python 3.13+ required (`requires-python` in `pyproject.toml`).
 
 ```bash
 uv sync
@@ -73,7 +73,6 @@ src/sanjaya/
   site/
     generator.py      ← Generator: orchestrates chunking, annotation, HTML + DB rendering
     db.py             ← AnnotationDB: schema creation and row writing (usable standalone)
-    chunker.py        ← DocumentChunker: thin wrapper around perseus_cts.Chunker
   templates/          ← Jinja2 templates (bundled with the package)
     base.html.jinja
     chunk-page.html.jinja
@@ -138,6 +137,5 @@ All XPath queries use the TEI namespace `http://www.tei-c.org/ns/1.0` aliased as
 ## Known issues / TODOs
 
 - `TranslationAnnotator` has a `# @TODO come back for drama` note regarding speaker handling for dramatic texts.
-- `create_annotation_prompt()` in `prompts.py` is a stub (`pass`).
 - Vocabulary pages are a static HTML implementation; they are not yet backed by the SQLite DB.
 - The sql.js search covers word-level data (forms, lemmata, field values, glosses); sentence-level annotation search is not yet implemented.

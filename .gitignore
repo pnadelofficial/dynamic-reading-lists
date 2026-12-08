@@ -227,3 +227,4 @@ _pagefind/
 stanza_models/
 experiments/
 logs-from-cluster/
+.DS_Store

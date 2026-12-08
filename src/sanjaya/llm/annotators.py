@@ -251,21 +251,14 @@ class TranslationAnnotator(SentenceAnnotator):
 
     def annotate(self, sentence: str, speaker: Optional[str] = None) -> Optional[Annotation]:
         prompt = self.play_prompt if speaker else self.prompt
-        if speaker:
-            messages = prompt.create_messages(
-                language=self.language,
-                author=self.author,
-                work=self.work,
-                sentence=sentence,
-                speaker=speaker,
-            )
-        else:
-            messages = prompt.create_messages(
-                language=self.language,
-                author=self.author,
-                work=self.work,
-                sentence=sentence,
-            )
+        # Template.substitute ignores unused keys, so speaker is always safe to pass.
+        messages = prompt.create_messages(
+            language=self.language,
+            author=self.author,
+            work=self.work,
+            sentence=sentence,
+            speaker=speaker,
+        )
         annotation = call_model_with_retry(
             self.base_url, messages, prompt.required_keys,
             model=self.model, api_key=self.api_key, max_retries=self.max_retries,
